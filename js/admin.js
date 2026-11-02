@@ -28,25 +28,64 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // ── 2. DATA LOADING FROM SUPABASE (WITH FALLBACK) ──────────────────
-  async function loadProductsList() {
-    showToast('Loading products...');
-    let products = [];
+  function updateCloudBadge(status, text) {
+    const badge = document.getElementById('cloud-status');
+    if (!badge) return;
+    if (status === 'connected') {
+      badge.textContent = `🟢 ${text || 'Cloud Synced'}`;
+      badge.style.background = 'rgba(34, 197, 94, 0.2)';
+      badge.style.color = '#22c55e';
+      badge.style.borderColor = 'rgba(34, 197, 94, 0.4)';
+    } else if (status === 'saving') {
+      badge.textContent = `⏳ ${text || 'Syncing...'}`;
+      badge.style.background = 'rgba(59, 130, 246, 0.2)';
+      badge.style.color = '#60a5fa';
+      badge.style.borderColor = 'rgba(59, 130, 246, 0.4)';
+    } else {
+      badge.textContent = `🔴 ${text || 'Offline / Local'}`;
+      badge.style.background = 'rgba(239, 68, 68, 0.2)';
+      badge.style.color = '#ef4444';
+      badge.style.borderColor = 'rgba(239, 68, 68, 0.4)';
+    }
+  }
 
-    if (supabaseClient) {
+  async function loadProductsList() {
+    showToast('Connecting to cloud database...');
+    let products = [];
+    
+    let client = typeof getSupabaseClient === 'function' ? getSupabaseClient() : (window.supabaseClient || null);
+    if (!client) {
+      for (let i = 0; i < 5; i++) {
+        await new Promise(r => setTimeout(r, 400));
+        client = typeof getSupabaseClient === 'function' ? getSupabaseClient() : (window.supabaseClient || null);
+        if (client) break;
+      }
+    }
+
+    if (client) {
       try {
-        const { data, error } = await supabaseClient
+        const { data, error } = await client
           .from('products')
           .select('*')
           .order('created_at', { ascending: false });
 
         if (error) {
           console.warn('[Supabase] Error fetching products:', error);
+          updateCloudBadge('error', 'Cloud Error');
+          showToast('⚠️ Cloud load failed: ' + error.message);
         } else if (data && data.length > 0) {
           products = data;
+          updateCloudBadge('connected', 'Cloud Synced');
+          localStorage.setItem('twizie_products', JSON.stringify(data));
+          showToast(`✓ Loaded ${data.length} products from cloud!`);
         }
       } catch (err) {
         console.warn('[Supabase] Fetch error:', err);
+        updateCloudBadge('error', 'Connection Failed');
       }
+    } else {
+      updateCloudBadge('error', 'No Cloud SDK');
+      console.warn('[Supabase] Client not initialized.');
     }
 
     // Fallback to localStorage if Supabase has 0 rows or is offline
@@ -158,23 +197,31 @@ document.addEventListener('DOMContentLoaded', () => {
       if (p.type !== 'reference') p.status = newStatus;
     }
 
-    // Save to Supabase
-    if (supabaseClient) {
+    // Save to Supabase Cloud
+    const client = typeof getSupabaseClient === 'function' ? getSupabaseClient() : (window.supabaseClient || null);
+    if (client) {
+      updateCloudBadge('saving', 'Saving...');
       try {
-        const { error } = await supabaseClient
+        const { error } = await client
           .from('products')
           .update({ price: newPrice, stock: newStock, status: p ? p.status : newStatus })
           .eq('id', id);
 
         if (error) {
           console.error('[Supabase] Error saving:', error);
-          showToast('⚠️ Error saving to Supabase. Check console.');
+          updateCloudBadge('error', 'Save Failed');
+          showToast('⚠️ Cloud save failed: ' + error.message);
         } else {
-          showToast(`✓ Updated ${p ? p.name : 'item'} to KSh ${newPrice.toLocaleString()}`);
+          updateCloudBadge('connected', 'Cloud Synced');
+          showToast(`✓ Updated ${p ? p.name : 'item'} to KSh ${newPrice.toLocaleString()} on live site!`);
         }
       } catch (err) {
         console.error(err);
+        updateCloudBadge('error', 'Save Error');
       }
+    } else {
+      updateCloudBadge('error', 'Not Connected');
+      showToast('⚠️ Not connected to cloud database! Changes saved locally only.');
     }
 
     // Also sync localStorage cache
@@ -187,20 +234,31 @@ document.addEventListener('DOMContentLoaded', () => {
   window.deleteProduct = async (id) => {
     const p = allProducts.find(item => item.id === id);
     const name = p ? p.name : 'this product';
-    if (!confirm(`Are you sure you want to delete "${name}"?`)) return;
+    if (!confirm(`Are you sure you want to delete "${name}" from the live store?`)) return;
 
     allProducts = allProducts.filter(item => item.id !== id);
 
-    if (supabaseClient) {
+    const client = typeof getSupabaseClient === 'function' ? getSupabaseClient() : (window.supabaseClient || null);
+    if (client) {
+      updateCloudBadge('saving', 'Deleting...');
       try {
-        await supabaseClient.from('products').delete().eq('id', id);
+        const { error } = await client.from('products').delete().eq('id', id);
+        if (error) {
+          console.error('[Supabase Delete Error]:', error);
+          updateCloudBadge('error', 'Delete Failed');
+          showToast('⚠️ Could not delete from cloud: ' + error.message);
+        } else {
+          updateCloudBadge('connected', 'Cloud Synced');
+          showToast(`🗑️ Deleted "${name}" from live site!`);
+        }
       } catch (err) {
         console.error(err);
       }
+    } else {
+      showToast(`🗑️ Deleted ${name} locally (offline)`);
     }
 
     localStorage.setItem('twizie_products', JSON.stringify(allProducts));
-    showToast(`🗑️ Deleted ${name}`);
     updateStats();
     renderProducts();
   };
@@ -292,12 +350,13 @@ document.addEventListener('DOMContentLoaded', () => {
       reader.readAsDataURL(file);
 
       // Upload to Supabase Storage
-      if (supabaseClient) {
-        showToast('Uploading photo to Supabase...');
+      const client = typeof getSupabaseClient === 'function' ? getSupabaseClient() : (window.supabaseClient || null);
+      if (client) {
+        showToast('Uploading photo to cloud storage...');
         try {
           const fileExt = file.name.split('.').pop();
           const fileName = `product_${Date.now()}.${fileExt}`;
-          const { data, error } = await supabaseClient.storage
+          const { data, error } = await client.storage
             .from('product-images')
             .upload(fileName, file, { cacheControl: '3600', upsert: true });
 
@@ -305,13 +364,13 @@ document.addEventListener('DOMContentLoaded', () => {
             console.error('[Supabase Storage Error]:', error);
             showToast('⚠️ Image upload error. You can still use local path.');
           } else {
-            const { data: publicUrlData } = supabaseClient.storage
+            const { data: publicUrlData } = client.storage
               .from('product-images')
               .getPublicUrl(fileName);
 
             if (publicUrlData && publicUrlData.publicUrl) {
               if (prodImgUrlInput) prodImgUrlInput.value = publicUrlData.publicUrl;
-              showToast('✓ Photo uploaded successfully!');
+              showToast('✓ Photo uploaded to cloud!');
             }
           }
         } catch (err) {
@@ -326,6 +385,12 @@ document.addEventListener('DOMContentLoaded', () => {
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
 
+      const btnSave = document.getElementById('btn-save-product');
+      if (btnSave) {
+        btnSave.disabled = true;
+        btnSave.textContent = 'Saving to Live Site...';
+      }
+
       const id = prodIdInput.value.trim() || `prod_${Date.now()}`;
       const productData = {
         id: id,
@@ -339,23 +404,32 @@ document.addEventListener('DOMContentLoaded', () => {
         description: prodDescInput.value.trim()
       };
 
-      // Save to Supabase
-      if (supabaseClient) {
-        showToast('Saving to Supabase...');
+      // Save to Supabase Cloud
+      const client = typeof getSupabaseClient === 'function' ? getSupabaseClient() : (window.supabaseClient || null);
+      if (client) {
+        updateCloudBadge('saving', 'Saving...');
+        showToast('Syncing with live site...');
         try {
-          const { error } = await supabaseClient
+          const { error } = await client
             .from('products')
             .upsert([productData]);
 
           if (error) {
             console.error('[Supabase Error]:', error);
-            showToast('⚠️ Database error saving product.');
+            updateCloudBadge('error', 'Save Failed');
+            showToast('⚠️ Cloud save failed: ' + error.message);
           } else {
-            showToast(`✓ Saved "${productData.name}"!`);
+            updateCloudBadge('connected', 'Cloud Synced');
+            showToast(`✓ "${productData.name}" is now live on the website!`);
           }
         } catch (err) {
           console.error(err);
+          updateCloudBadge('error', 'Network Error');
+          showToast('⚠️ Network error saving to cloud.');
         }
+      } else {
+        updateCloudBadge('error', 'Offline');
+        showToast('⚠️ Saved locally only — cloud database not reachable.');
       }
 
       // Update local state
@@ -367,6 +441,12 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       localStorage.setItem('twizie_products', JSON.stringify(allProducts));
+      
+      if (btnSave) {
+        btnSave.disabled = false;
+        btnSave.textContent = 'Save Product ✿';
+      }
+
       closeModal();
       updateStats();
       renderProducts();

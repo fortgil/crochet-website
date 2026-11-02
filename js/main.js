@@ -257,31 +257,11 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     ];
 
-    if (!existing || savedVersion !== VERSION) {
+    // If user has no cached products at all, seed with initial defaults
+    if (!existing) {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(defaults));
       localStorage.setItem('twizie_version', VERSION);
       return;
-    }
-
-    try {
-      const currentList = JSON.parse(existing);
-      let updated = false;
-      defaults.forEach(def => {
-        const idx = currentList.findIndex(p => p.id === def.id);
-        if (idx === -1) {
-          currentList.push(def);
-          updated = true;
-        } else if (!currentList[idx].image && def.image) {
-          currentList[idx].image = def.image;
-          updated = true;
-        }
-      });
-      if (updated) {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(currentList));
-      }
-    } catch (e) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(defaults));
-      localStorage.setItem('twizie_version', VERSION);
     }
   }
 
@@ -716,9 +696,24 @@ document.addEventListener('DOMContentLoaded', () => {
   updateItemDropdown();
 
   async function syncProductsFromSupabase() {
-    if (typeof supabaseClient === 'undefined' || !supabaseClient) return;
+    let client = typeof getSupabaseClient === 'function' ? getSupabaseClient() : (window.supabaseClient || null);
+    
+    // Retry up to 5 times if SDK is still initializing
+    if (!client) {
+      for (let i = 0; i < 5; i++) {
+        await new Promise(r => setTimeout(r, 400));
+        client = typeof getSupabaseClient === 'function' ? getSupabaseClient() : (window.supabaseClient || null);
+        if (client) break;
+      }
+    }
+
+    if (!client) {
+      console.warn('[Supabase] Client not available, rendering local products cache.');
+      return;
+    }
+
     try {
-      const { data, error } = await supabaseClient
+      const { data, error } = await client
         .from('products')
         .select('*')
         .order('created_at', { ascending: false });
@@ -728,7 +723,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
 
-      if (data && data.length > 0) {
+      if (data && Array.isArray(data) && data.length > 0) {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
         renderProducts();
         updateItemDropdown();
@@ -739,20 +734,26 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  // Trigger sync on load
   syncProductsFromSupabase();
 
-  if (typeof supabaseClient !== 'undefined' && supabaseClient) {
-    try {
-      supabaseClient
-        .channel('public:products')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, () => {
-          syncProductsFromSupabase();
-        })
-        .subscribe();
-    } catch (e) {
-      console.warn('[Supabase] Realtime error:', e);
+  // Real-time subscription to cloud changes
+  setTimeout(() => {
+    const client = typeof getSupabaseClient === 'function' ? getSupabaseClient() : (window.supabaseClient || null);
+    if (client) {
+      try {
+        client
+          .channel('public:products')
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, () => {
+            console.log('[Supabase] Live change detected, auto-refreshing storefront...');
+            syncProductsFromSupabase();
+          })
+          .subscribe();
+      } catch (e) {
+        console.warn('[Supabase] Realtime error:', e);
+      }
     }
-  }
+  }, 1000);
 
   // ── 10. FAQ ACCORDION ───────────────────────────────────────────────
   document.querySelectorAll('.faq-question').forEach(btn => {
