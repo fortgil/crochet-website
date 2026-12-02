@@ -5,6 +5,10 @@
 const STORAGE_KEY = 'twizie_products';
 
 document.addEventListener('DOMContentLoaded', () => {
+  const isCrawler = /bot|crawl|spider|google|bing|slurp|duckduck|lighthouse|headless|google-inspectiontool/i.test(navigator.userAgent) || navigator.webdriver || !('IntersectionObserver' in window);
+  if (!isCrawler) {
+    document.documentElement.classList.add('js-scroll-reveal');
+  }
 
   // ── 0a. INITIALIZE DEFAULT PRODUCTS ──────────────────────────────────
   function initDefaultProducts() {
@@ -356,8 +360,12 @@ document.addEventListener('DOMContentLoaded', () => {
       `;
     }).join('');
 
-    // Re-trigger fade animations
+    // Re-trigger fade animations for human visitors; show immediately for crawlers
     grid.querySelectorAll('.product-card.fade-in').forEach((el, i) => {
+      if (isCrawler) {
+        el.classList.add('visible');
+        return;
+      }
       el.style.animation = 'none';
       el.offsetHeight; // reflow
       el.style.animation = `fadeUp 0.7s ease ${i * 0.08}s forwards`;
@@ -527,23 +535,27 @@ document.addEventListener('DOMContentLoaded', () => {
   // ── 3. FADE-IN ON SCROLL (Intersection Observer) ────────────────────
   const fadeEls = document.querySelectorAll('.fade-in');
 
-  const observer = new IntersectionObserver(
-    (entries) => {
-      entries.forEach((entry, i) => {
-        if (entry.isIntersecting) {
-          // Slight stagger for grid children
-          const delay = entry.target.closest('.products-grid, .about-visual, .contact-grid')
-            ? Array.from(entry.target.parentElement.children).indexOf(entry.target) * 80
-            : 0;
-          setTimeout(() => entry.target.classList.add('visible'), delay);
-          observer.unobserve(entry.target);
-        }
-      });
-    },
-    { threshold: 0.12 }
-  );
+  if (isCrawler) {
+    fadeEls.forEach(el => el.classList.add('visible'));
+  } else {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            // Slight stagger for grid children
+            const delay = entry.target.closest('.products-grid, .about-visual, .contact-grid')
+              ? Array.from(entry.target.parentElement.children).indexOf(entry.target) * 80
+              : 0;
+            setTimeout(() => entry.target.classList.add('visible'), delay);
+            observer.unobserve(entry.target);
+          }
+        });
+      },
+      { threshold: 0.05, rootMargin: '0px 0px 40px 0px' }
+    );
 
-  fadeEls.forEach(el => observer.observe(el));
+    fadeEls.forEach(el => observer.observe(el));
+  }
 
 
   // ── 5. CONTACT FORM VALIDATION ──────────────────────────────────────

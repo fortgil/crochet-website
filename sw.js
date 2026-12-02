@@ -1,8 +1,8 @@
 // ===============================================
-//  TWIZIE | ROSETTE CROCHET — LIVE SERVICE WORKER (v4)
+//  TWIZIE | ROSETTE CROCHET — LIVE SERVICE WORKER (v5)
 // ===============================================
 
-const CACHE_NAME = 'twizie-crochet-v4-live';
+const CACHE_NAME = 'twizie-crochet-v5-live';
 const PRECACHE_ASSETS = [
   './',
   './index.html',
